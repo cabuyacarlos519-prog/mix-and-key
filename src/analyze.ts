@@ -21,7 +21,6 @@ export type Analysis = {
   confidence: number;
 };
 
-// FFT radix-2
 function fft(re: Float64Array, im: Float64Array) {
   const n = re.length;
 
@@ -47,7 +46,7 @@ function fft(re: Float64Array, im: Float64Array) {
 
       for (let j = 0; j < len / 2; j++) {
         const u = i + j;
-        const v = u + len / 2;
+        const v = i + j + len / 2;
 
         const tr = re[v] * wr - im[v] * wi;
         const ti = re[v] * wi + im[v] * wr;
@@ -75,7 +74,6 @@ export async function analyze(file: Blob): Promise<Analysis> {
   }
 
   const ctx = new AudioCtx();
-
   let buf: AudioBuffer;
 
   try {
@@ -96,7 +94,7 @@ export async function analyze(file: Blob): Promise<Analysis> {
     }
   }
 
-  // BPM: envolvente de energía y autocorrelación
+  // BPM: se conserva el método que ya probamos.
   const hop = 512;
   const win = 1024;
   const env: number[] = [];
@@ -117,13 +115,18 @@ export async function analyze(file: Blob): Promise<Analysis> {
     previous = rms;
   }
 
-  const minLag = Math.max(1, Math.floor(60 * sr / (220 * hop)));
+  const minLag = Math.max(
+    1,
+    Math.floor(60 * sr / (220 * hop))
+  );
+
   const maxLag = Math.min(
     env.length - 2,
     Math.ceil(60 * sr / (40 * hop))
   );
 
-  const scores: number[] = [];
+  let bestLag = minLag;
+  let bestScore = -1;
 
   for (let lag = minLag; lag <= maxLag; lag++) {
     let sum = 0;
@@ -139,29 +142,24 @@ export async function analyze(file: Blob): Promise<Analysis> {
       b += y * y;
     }
 
-    scores.push(sum / Math.sqrt(a * b || 1));
-  }
+    const score = sum / Math.sqrt(a * b || 1);
 
-  let bestLag = minLag;
-  let bestScore = -1;
-
-  for (let i = 0; i < scores.length; i++) {
-    if (scores[i] > bestScore) {
-      bestScore = scores[i];
-      bestLag = minLag + i;
+    if (score > bestScore) {
+      bestScore = score;
+      bestLag = lag;
     }
   }
 
   let bpm = 60 * sr / (bestLag * hop);
 
-  // Ajuste convencional para tempos habituales de DJ
   while (bpm < 70) bpm *= 2;
   while (bpm > 180) bpm /= 2;
 
-  // Tonalidad: análisis espectral FFT real
+  // TONALIDAD: análisis de armónicos y chroma.
   const fftSize = 8192;
   const chroma = new Float64Array(12);
   const hann = new Float64Array(fftSize);
+  const magnitudes = new Float64Array(fftSize / 2);
 
   for (let i = 0; i < fftSize; i++) {
     hann[i] = 0.5 - 0.5 * Math.cos(
@@ -178,40 +176,86 @@ export async function analyze(file: Blob): Promise<Analysis> {
     const re = new Float64Array(fftSize);
     const im = new Float64Array(fftSize);
 
-    const start = Math.max(
-      0,
-      Math.min(n - 1, Math.floor(
-        f * Math.max(0, n - fftSize) /
-        Math.max(1, frameCount - 1)
-      ))
+    const start = Math.floor(
+      f * Math.max(0, n - fftSize) /
+      Math.max(1, frameCount - 1)
     );
 
     for (let j = 0; j < fftSize; j++) {
-      const sample = start + j < n ? mono[start + j] : 0;
+      const sample = start + j < n
+        ? mono[start + j]
+        : 0;
+
       re[j] = sample * hann[j];
     }
 
     fft(re, im);
 
-    for (let k = 1; k < fftSize / 2; k++) {
-      const hz = k * sr / fftSize;
-
-      if (hz < 55 || hz > 2000) continue;
-
-      const magnitude = Math.sqrt(
+    for (let k = 0; k < fftSize / 2; k++) {
+      magnitudes[k] = Math.sqrt(
         re[k] * re[k] + im[k] * im[k]
       );
+    }
 
-      const midi = Math.round(
-        69 + 12 * Math.log2(hz / 440)
+    const frameChroma = new Float64Array(12);
+
+    // Busca cada nota en su frecuencia fundamental
+    // y en sus armónicos superiores.
+    for (let midi = 36; midi <= 84; midi++) {
+      const fundamental = 440 * Math.pow(
+        2,
+        (midi - 69) / 12
       );
 
-      const pitch = ((midi % 12) + 12) % 12;
+      let salience = 0;
 
-      chroma[pitch] += magnitude;
+      for (let h = 1; h <= 6; h++) {
+        const hz = fundamental * h;
+
+        if (hz >= sr / 2 || hz > 5000) break;
+
+        const bin = hz * fftSize / sr;
+        const center = Math.round(bin);
+
+        let peak = 0;
+
+        for (let offset = -1; offset <= 1; offset++) {
+          const index = center + offset;
+
+          if (
+            index > 0 &&
+            index < magnitudes.length
+          ) {
+            peak = Math.max(
+              peak,
+              magnitudes[index]
+            );
+          }
+        }
+
+        salience += peak / Math.pow(h, 0.8);
+      }
+
+      const pitch = ((midi % 12) + 12) % 12;
+      frameChroma[pitch] += salience;
+    }
+
+    // Normaliza cada fragmento para reducir
+    // la influencia de cambios de volumen.
+    let total = 0;
+
+    for (let i = 0; i < 12; i++) {
+      total += frameChroma[i];
+    }
+
+    if (total > 0) {
+      for (let i = 0; i < 12; i++) {
+        chroma[i] += frameChroma[i] / total;
+      }
     }
   }
 
+  // Perfiles musicales de referencia.
   const major = [
     6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
     2.52, 5.19, 2.39, 3.66, 2.29, 2.88
@@ -223,8 +267,11 @@ export async function analyze(file: Blob): Promise<Analysis> {
   ];
 
   const corr = (profile: number[], shift: number) => {
-    let x = 0, y = 0;
-    let xx = 0, yy = 0, xy = 0;
+    let x = 0;
+    let y = 0;
+    let xx = 0;
+    let yy = 0;
+    let xy = 0;
 
     for (let i = 0; i < 12; i++) {
       const a = chroma[i];
