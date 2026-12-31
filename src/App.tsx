@@ -45,8 +45,6 @@ function makeTrackName(t:Track){
   return `${bpm} - ${t.camelot} - ${base}.${ext}`;
 }
 
-// ONDA DE AUDIO
-
 function Waveform({
   bytes,
   progress
@@ -772,4 +770,4 @@ export default function App(){
 
           {tracks.length===0?(
             <p className="muted">
-              Todavía no tienes canciones gua
+              Todavía no tienes canciones guardadas. Analiza un
