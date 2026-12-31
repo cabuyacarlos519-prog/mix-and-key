@@ -12,6 +12,17 @@ const colors=[
   '#06b6d4','#3b82f6','#a855f7','#ec4899'
 ];
 
+const cueLabels=[
+  'A - Inicio',
+  'B - Cambio 1',
+  'C - Cambio 2',
+  'D - Subida',
+  'E - Punto fuerte',
+  'F - Cambio 3',
+  'G - Outro',
+  'H - Final'
+];
+
 const fmt=(s:number)=>
   `${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,'0')}`;
 
@@ -27,15 +38,90 @@ function safeName(value:string){
   return value.replace(/[\/:*?"<>|]/g,'_').trim();
 }
 
-function createCues(duration:number):Cue[]{
-  return Array.from({length:8},(_,i)=>({
-    label:[
-      'Inicio','Entrada','Subida','Drop',
-      'Break','Segunda subida','Outro','Final útil'
-    ][i],
-    time:Math.max(0,Math.min(duration-0.1,i*duration/8)),
+async function createCues(bytes:ArrayBuffer,duration:number):Promise<Cue[]>{
+  const fallback=()=>Array.from({length:8},(_,i)=>({
+    label:cueLabels[i],
+    time:Math.max(0,Math.min(Math.max(0,duration-0.1),i*duration/8)),
     color:colors[i]
   }));
+
+  let context:AudioContext|null=null;
+
+  try{
+    context=new AudioContext();
+
+    const audioBuffer=await context.decodeAudioData(bytes.slice(0));
+    const channel=audioBuffer.getChannelData(0);
+    const sampleRate=audioBuffer.sampleRate;
+    const windowSize=Math.max(1,Math.floor(sampleRate*0.1));
+    const energy:number[]=[];
+
+    for(let start=0;start<channel.length;start+=windowSize){
+      let sum=0;
+      const end=Math.min(start+windowSize,channel.length);
+
+      for(let j=start;j<end;j++){
+        sum+=channel[j]*channel[j];
+      }
+
+      energy.push(Math.sqrt(sum/Math.max(1,end-start)));
+    }
+
+    if(energy.length<8)return fallback();
+
+    const cues:Cue[]=[];
+
+    for(let i=0;i<8;i++){
+      if(i===0){
+        cues.push({
+          label:cueLabels[i],
+          time:0,
+          color:colors[i]
+        });
+        continue;
+      }
+
+      const target=(i/8)*duration;
+      const range=Math.max(2,Math.floor(energy.length/16));
+      const center=Math.floor(target*sampleRate/windowSize);
+      const start=Math.max(1,center-range);
+      const end=Math.min(energy.length-1,center+range);
+
+      let bestIndex=Math.max(1,Math.min(center,energy.length-1));
+      let bestScore=-Infinity;
+
+      for(let j=start;j<=end;j++){
+        const previous=energy[j-1];
+        const current=energy[j];
+        const next=energy[Math.min(j+1,energy.length-1)];
+
+        const increase=current-previous;
+        const strength=(current+next)/2;
+        const score=increase*0.7+strength*0.3;
+
+        if(score>bestScore){
+          bestScore=score;
+          bestIndex=j;
+        }
+      }
+
+      cues.push({
+        label:cueLabels[i],
+        time:Math.max(0,Math.min(
+          Math.max(0,duration-0.1),
+          bestIndex*windowSize/sampleRate
+        )),
+        color:colors[i]
+      });
+    }
+
+    return cues;
+  }catch(error){
+    console.error('Error detectando Hot Cues:',error);
+    return fallback();
+  }finally{
+    if(context)await context.close().catch(()=>{});
+  }
 }
 
 function makeTrackName(t:Track){
@@ -183,6 +269,7 @@ export default function App(){
     try{
       const result=await analyze(file);
       const bytes=await file.arrayBuffer();
+      const cues=await createCues(bytes,result.duration);
 
       const t:Track={
         id:crypto.randomUUID(),
@@ -192,7 +279,7 @@ export default function App(){
         camelot:result.camelot,
         duration:result.duration,
         confidence:result.confidence,
-        cues:createCues(result.duration),
+        cues,
         bytes,
         mime:file.type||'application/octet-stream',
         date:Date.now()
@@ -239,6 +326,7 @@ export default function App(){
       try{
         const result=await analyze(file);
         const bytes=await file.arrayBuffer();
+        const cues=await createCues(bytes,result.duration);
 
         const t:Track={
           id:crypto.randomUUID(),
@@ -248,7 +336,7 @@ export default function App(){
           camelot:result.camelot,
           duration:result.duration,
           confidence:result.confidence,
-          cues:createCues(result.duration),
+          cues,
           bytes,
           mime:file.type||'application/octet-stream',
           date:Date.now()
@@ -412,6 +500,16 @@ export default function App(){
       a.pause();
       setPlaying(false);
     }
+  }
+
+  function playCue(c:Cue){
+    if(!audio.current)return;
+
+    audio.current.currentTime=c.time;
+    audio.current.play().then(()=>setPlaying(true)).catch(e=>{
+      console.error(e);
+      setError('No se pudo reproducir el Hot Cue.');
+    });
   }
 
   return(
@@ -583,26 +681,39 @@ export default function App(){
               </div>
 
               <div className="cues">
-                <b>Hot cues</b>
+                <b>8 Hot Cues automáticos</b>
                 <div>
                   {track.cues.map((c,i)=>(
                     <button
                       key={i}
                       style={{background:c.color}}
-                      title={c.label}
-                      onClick={()=>{
-                        if(audio.current){
-                          audio.current.currentTime=c.time;
-                          audio.current.play();
-                          setPlaying(true);
-                        }
-                      }}
+                      title={`${c.label} · ${fmt(c.time)}`}
+                      onClick={()=>playCue(c)}
                     >
-                      {i+1}
+                      {String.fromCharCode(65+i)}
                     </button>
                   ))}
                 </div>
-                <small>Toca un pad para saltar a esa sección</small>
+                <small>
+                  Toca A–H para saltar al punto correspondiente.
+                </small>
+                <div style={{
+                  display:'grid',
+                 gridTemplateColumns:'repeat(2,minmax(0,1fr))',
+                  gap:'6px',
+                  marginTop:'10px'
+                }}>
+                  {track.cues.map((c,i)=>(
+                    <small key={i} style={{
+                      color:c.color,
+                      background:'#111827',
+                      padding:'6px',
+                      borderRadius:'6px'
+                    }}>
+                      {String.fromCharCode(65+i)} · {fmt(c.time)}
+                    </small>
+                  ))}
+                </div>
               </div>
 
               <div className="actions">
