@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {
   Upload,Play,Pause,Download,Trash2,Library,Save,Share2,
-  Disc3,AudioLines,FolderOpen,ArrowUpDown
+  Disc3,FolderOpen,ArrowUpDown
 } from 'lucide-react';
 import JSZip from 'jszip';
 import {analyze} from './analyze';
@@ -42,11 +42,10 @@ function makeTrackName(t:Track){
   const ext=extension(t.name);
   const base=safeName(t.name.replace(/\.[^.]+$/,''));
   const bpm=Math.round(t.bpm);
-
   return `${bpm} - ${t.camelot} - ${base}.${ext}`;
 }
 
-// COMPONENTE DE ONDA DE AUDIO
+// ONDA DE AUDIO
 
 function Waveform({
   bytes,
@@ -55,7 +54,6 @@ function Waveform({
   bytes:ArrayBuffer;
   progress:number;
 }){
-
   const canvasRef=useRef<HTMLCanvasElement>(null);
   const [peaks,setPeaks]=useState<number[]>([]);
 
@@ -66,7 +64,6 @@ function Waveform({
     async function decode(){
       try{
         context=new AudioContext();
-
         const buffer=await context.decodeAudioData(bytes.slice(0));
 
         if(cancelled)return;
@@ -78,7 +75,6 @@ function Waveform({
 
         for(let i=0;i<bars;i++){
           let peak=0;
-
           const start=i*samplesPerBar;
           const end=Math.min(start+samplesPerBar,channel.length);
 
@@ -90,7 +86,6 @@ function Waveform({
         }
 
         if(!cancelled)setPeaks(values);
-
       }catch(error){
         console.error('No se pudo generar la onda:',error);
       }finally{
@@ -135,7 +130,6 @@ function Waveform({
 
       ctx.fillRect(x,y,barWidth,barHeight);
     });
-
   },[peaks,progress]);
 
   return(
@@ -162,7 +156,6 @@ function Waveform({
 }
 
 export default function App(){
-
   const [tab,setTab]=useState<'scan'|'lib'>('scan');
   const [track,setTrack]=useState<Track|null>(null);
   const [tracks,setTracks]=useState<Track[]>([]);
@@ -194,7 +187,6 @@ export default function App(){
     if(!a)return;
 
     const tick=()=>setTime(a.currentTime);
-
     a.addEventListener('timeupdate',tick);
 
     return()=>a.removeEventListener('timeupdate',tick);
@@ -236,13 +228,13 @@ export default function App(){
       setTrack(t);
       setSaved(false);
       setTime(0);
+      setPlaying(false);
 
       if(url.current)URL.revokeObjectURL(url.current);
 
       url.current=URL.createObjectURL(
         new Blob([bytes],{type:t.mime})
       );
-
     }catch(e){
       console.error('Error analizando canción:',e);
       setError('No pude leer ese archivo. Prueba con otro formato compatible.');
@@ -254,7 +246,6 @@ export default function App(){
   async function analyzeFolder(files:File[]){
     const valid=files.filter(file=>{
       const ext=extension(file.name);
-
       return file.type.startsWith('audio/')||
         audioExtensions.includes(ext);
     });
@@ -297,7 +288,6 @@ export default function App(){
 
         results.push(t);
         setBatchResults([...results]);
-
       }catch(e){
         console.error('Error analizando:',file.name,e);
         errors.push(file.name);
@@ -425,7 +415,6 @@ export default function App(){
       a.remove();
 
       setTimeout(()=>URL.revokeObjectURL(u),600000);
-
     }catch(e){
       console.error('Error creando ZIP:',e);
 
@@ -434,7 +423,6 @@ export default function App(){
         :String(e);
 
       setError('No se pudo crear el ZIP: '+message);
-
     }finally{
       setZipBusy(false);
     }
@@ -444,6 +432,7 @@ export default function App(){
     setTrack(t);
     setSaved(true);
     setTime(0);
+    setPlaying(false);
 
     if(url.current)URL.revokeObjectURL(url.current);
 
@@ -454,9 +443,18 @@ export default function App(){
     setTab('scan');
   }
 
+  async function deleteSaved(id:string){
+    try{
+      await removeTrack(id);
+      setTracks(await allTracks());
+    }catch(e){
+      console.error('Error eliminando canción:',e);
+      setError('No se pudo eliminar la canción.');
+    }
+  }
+
   function togglePlay(){
     const a=audio.current;
-
     if(!a)return;
 
     if(a.paused){
@@ -470,7 +468,6 @@ export default function App(){
 
   return(
     <main className="app">
-
       <header>
         <div className="brand">
           <Disc3/>
@@ -497,9 +494,15 @@ export default function App(){
         </nav>
       </header>
 
+      {error&&(
+        <div className="error">
+          {error}
+          <button onClick={()=>setError('')}>×</button>
+        </div>
+      )}
+
       {tab==='scan'?(
         <section className="panel">
-
           <div className="batchBox">
             <div>
               <h2>
@@ -520,9 +523,7 @@ export default function App(){
               style={{display:'none'}}
               onChange={e=>{
                 const files=Array.from(e.target.files||[]);
-
                 if(files.length)analyzeFolder(files);
-
                 e.target.value='';
               }}
             />
@@ -555,11 +556,9 @@ export default function App(){
 
           {batchResults.length>0&&(
             <div className="batchResults">
-
               <div className="batchHeader">
                 <div>
                   <h2>Resultados de carpeta</h2>
-
                   <p>
                     {batchResults.length} canciones analizadas correctamente
                   </p>
@@ -575,7 +574,6 @@ export default function App(){
               </div>
 
               <div className="batchTable">
-
                 <div className="batchTableHead">
                   <span>BPM</span>
                   <span>TONALIDAD</span>
@@ -591,7 +589,6 @@ export default function App(){
                     <span title={t.name}>{t.name}</span>
                   </div>
                 ))}
-
               </div>
 
               <button
@@ -614,13 +611,11 @@ export default function App(){
                   ))}
                 </div>
               )}
-
             </div>
           )}
 
           {!track?(
             <div className="empty">
-
               <div className="vinyl">
                 <Disc3 size={78}/>
               </div>
@@ -655,18 +650,15 @@ export default function App(){
                   />
                 </label>
               )}
-
             </div>
           ):(
             <>
-
               <div className="resultHead">
                 <span className="tag">ANÁLISIS COMPLETADO</span>
                 <h2>{track.name}</h2>
               </div>
 
               <div className="metrics">
-
                 <article>
                   <small>BPM</small>
                   <strong>{track.bpm.toFixed(2)}</strong>
@@ -676,7 +668,6 @@ export default function App(){
                   <small>TONALIDAD</small>
                   <strong>{track.key}</strong>
                 </article>
-
               </div>
 
               <div className="camelot">
@@ -686,7 +677,6 @@ export default function App(){
               </div>
 
               <div className="player">
-
                 <audio
                   ref={audio}
                   src={url.current}
@@ -717,11 +707,9 @@ export default function App(){
                     }
                   }}
                 />
-
               </div>
 
               <div className="cues">
-
                 <b>Hot cues</b>
 
                 <div>
@@ -746,11 +734,9 @@ export default function App(){
                 <small>
                   Toca un pad para saltar a esa sección
                 </small>
-
               </div>
 
               <div className="actions">
-
                 <button onClick={save} disabled={saved}>
                   <Save size={18}/>
                   {saved?'Guardada ✓':'Guardar canción'}
@@ -768,20 +754,17 @@ export default function App(){
                     setPlaying(false);
                     setSaved(false);
                     setTime(0);
+                    if(audio.current)audio.current.pause();
                   }}
                 >
                   Nueva canción
                 </button>
-
               </div>
-
             </>
           )}
-
         </section>
       ):(
         <section className="panel library">
-
           <h2>
             <Library/>
             Biblioteca musical
@@ -789,18 +772,4 @@ export default function App(){
 
           {tracks.length===0?(
             <p className="muted">
-              Todavía no tienes canciones guardadas. Analiza una canción para comenzar.
-            </p>
-          ):tracks.map(t=>(
-            <div className="trackrow" key={t.id}>
-
-              <button
-                className="trackinfo"
-                onClick={()=>selectSaved(t)}
-              >
-                <b>{t.name}</b>
-
-                <span>
-                  {t.bpm.toFixed(2)} BPM · {t.key} · <strong>{t.camelot}</strong>
-                </span>
-              <
+              Todavía no tienes canciones gua
