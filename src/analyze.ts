@@ -172,7 +172,7 @@ function analyzeSegment(
   const chroma = new Array(12).fill(0);
 
   const segmentLength = Math.max(1, end - start);
-  const frameCount = 10;
+  const frameCount: number = 10;
 
   for (let frame = 0; frame < frameCount; frame++) {
     const position =
