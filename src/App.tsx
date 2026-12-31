@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {
   Upload,Play,Pause,Download,Trash2,Library,Save,Share2,
-  Disc3,AudioLines,FolderOpen,ArrowUpDown,Music2
+  Disc3,AudioLines,FolderOpen,ArrowUpDown
 } from 'lucide-react';
 import JSZip from 'jszip';
 import {analyze} from './analyze';
@@ -41,7 +41,9 @@ function createCues(duration:number):Cue[]{
 function makeTrackName(t:Track){
   const ext=extension(t.name);
   const base=safeName(t.name.replace(/\.[^.]+$/,''));
-  return `${Math.round(t.bpm).toString().padStart(3,'0')} - ${t.key} - ${base}.${ext}`;
+  const bpm=Math.round(t.bpm);
+
+  return `${bpm} - ${t.camelot} - ${base}.${ext}`;
 }
 
 export default function App(){
@@ -75,8 +77,11 @@ export default function App(){
   useEffect(()=>{
     const a=audio.current;
     if(!a)return;
+
     const tick=()=>setTime(a.currentTime);
+
     a.addEventListener('timeupdate',tick);
+
     return()=>a.removeEventListener('timeupdate',tick);
   },[track]);
 
@@ -124,6 +129,7 @@ export default function App(){
       );
 
     }catch(e){
+      console.error('Error analizando canción:',e);
       setError('No pude leer ese archivo. Prueba con otro formato compatible.');
     }finally{
       setBusy(false);
@@ -133,7 +139,9 @@ export default function App(){
   async function analyzeFolder(files:File[]){
     const valid=files.filter(file=>{
       const ext=extension(file.name);
-      return file.type.startsWith('audio/')||audioExtensions.includes(ext);
+
+      return file.type.startsWith('audio/')||
+        audioExtensions.includes(ext);
     });
 
     if(valid.length===0){
@@ -176,6 +184,7 @@ export default function App(){
         setBatchResults([...results]);
 
       }catch(e){
+        console.error('Error analizando:',file.name,e);
         errors.push(file.name);
         setBatchErrors([...errors]);
       }
@@ -192,6 +201,7 @@ export default function App(){
 
   function chooseFolder(){
     if(!folderInput.current)return;
+
     folderInput.current.setAttribute('webkitdirectory','');
     folderInput.current.setAttribute('directory','');
     folderInput.current.click();
@@ -199,9 +209,15 @@ export default function App(){
 
   async function save(){
     if(!track)return;
-    await saveTrack(track);
-    setSaved(true);
-    setTracks(await allTracks());
+
+    try{
+      await saveTrack(track);
+      setSaved(true);
+      setTracks(await allTracks());
+    }catch(e){
+      console.error('Error guardando canción:',e);
+      setError('No se pudo guardar la canción en la biblioteca.');
+    }
   }
 
   async function download(){
@@ -235,9 +251,13 @@ export default function App(){
 
     const u=URL.createObjectURL(blob);
     const a=document.createElement('a');
+
     a.href=u;
     a.download=file.name;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
+
     setTimeout(()=>URL.revokeObjectURL(u),600000);
   }
 
@@ -259,23 +279,32 @@ export default function App(){
         while(usedNames.has(finalName.toLowerCase())){
           const ext=extension(filename);
           const base=filename.slice(0,-ext.length-1);
+
           finalName=`${base} (${counter}).${ext}`;
           counter++;
         }
 
         usedNames.add(finalName.toLowerCase());
-        zip.file(finalName,t.bytes);
+
+        zip.file(
+          finalName,
+          new Uint8Array(t.bytes),
+          {binary:true,compression:'STORE'}
+        );
       }
 
       const blob=await zip.generateAsync({
         type:'blob',
-        compression:'STORE'
+        compression:'STORE',
+        streamFiles:true
       });
 
       const u=URL.createObjectURL(blob);
       const a=document.createElement('a');
+
       a.href=u;
       a.download='Mix-and-Key-Canciones-Analizadas.zip';
+
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -283,7 +312,14 @@ export default function App(){
       setTimeout(()=>URL.revokeObjectURL(u),600000);
 
     }catch(e){
-      setError('No se pudo crear el ZIP. Intenta nuevamente.');
+      console.error('Error creando ZIP:',e);
+
+      const message=e instanceof Error
+        ?e.message
+        :String(e);
+
+      setError('No se pudo crear el ZIP: '+message);
+
     }finally{
       setZipBusy(false);
     }
@@ -305,6 +341,7 @@ export default function App(){
 
   function togglePlay(){
     const a=audio.current;
+
     if(!a)return;
 
     if(a.paused){
@@ -350,8 +387,14 @@ export default function App(){
 
           <div className="batchBox">
             <div>
-              <h2><FolderOpen size={21}/> Analizar carpeta completa</h2>
-              <p>Analiza varias canciones y organiza tu música automáticamente.</p>
+              <h2>
+                <FolderOpen size={21}/>
+                Analizar carpeta completa
+              </h2>
+
+              <p>
+                Analiza varias canciones y organiza tu música automáticamente.
+              </p>
             </div>
 
             <input
@@ -362,7 +405,9 @@ export default function App(){
               style={{display:'none'}}
               onChange={e=>{
                 const files=Array.from(e.target.files||[]);
+
                 if(files.length)analyzeFolder(files);
+
                 e.target.value='';
               }}
             />
@@ -381,6 +426,7 @@ export default function App(){
                 <p>
                   Analizando {batchDone} de {batchTotal} canciones
                 </p>
+
                 <div className="progress">
                   <i
                     style={{
@@ -394,10 +440,14 @@ export default function App(){
 
           {batchResults.length>0&&(
             <div className="batchResults">
+
               <div className="batchHeader">
                 <div>
                   <h2>Resultados de carpeta</h2>
-                  <p>{batchResults.length} canciones analizadas correctamente</p>
+
+                  <p>
+                    {batchResults.length} canciones analizadas correctamente
+                  </p>
                 </div>
 
                 <button
@@ -410,6 +460,7 @@ export default function App(){
               </div>
 
               <div className="batchTable">
+
                 <div className="batchTableHead">
                   <span>BPM</span>
                   <span>TONALIDAD</span>
@@ -425,6 +476,7 @@ export default function App(){
                     <span title={t.name}>{t.name}</span>
                   </div>
                 ))}
+
               </div>
 
               <button
@@ -438,23 +490,30 @@ export default function App(){
 
               {batchErrors.length>0&&(
                 <div className="batchWarnings">
-                  <b>No se pudieron analizar {batchErrors.length} archivos:</b>
+                  <b>
+                    No se pudieron analizar {batchErrors.length} archivos:
+                  </b>
+
                   {batchErrors.map((file,i)=>(
                     <p key={i}>{file}</p>
                   ))}
                 </div>
               )}
+
             </div>
           )}
 
           {!track?(
             <div className="empty">
+
               <div className="vinyl">
                 <Disc3 size={78}/>
               </div>
 
               <h2>
-                {busy?'Analizando canciones…':'Descubre el BPM y la tonalidad'}
+                {busy
+                  ?'Analizando canciones…'
+                  :'Descubre el BPM y la tonalidad'}
               </h2>
 
               <p>
@@ -464,11 +523,14 @@ export default function App(){
               </p>
 
               {busy?(
-                <div className="progress"><i/></div>
+                <div className="progress">
+                  <i/>
+                </div>
               ):(
                 <label className="upload">
                   <Upload/>
                   Subir canción
+
                   <input
                     type="file"
                     accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.aiff,.webm"
@@ -478,15 +540,18 @@ export default function App(){
                   />
                 </label>
               )}
+
             </div>
           ):(
             <>
+
               <div className="resultHead">
                 <span className="tag">ANÁLISIS COMPLETADO</span>
                 <h2>{track.name}</h2>
               </div>
 
               <div className="metrics">
+
                 <article>
                   <small>BPM</small>
                   <strong>{track.bpm.toFixed(2)}</strong>
@@ -496,6 +561,7 @@ export default function App(){
                   <small>TONALIDAD</small>
                   <strong>{track.key}</strong>
                 </article>
+
               </div>
 
               <div className="camelot">
@@ -505,6 +571,7 @@ export default function App(){
               </div>
 
               <div className="player">
+
                 <audio
                   ref={audio}
                   src={url.current}
@@ -515,7 +582,9 @@ export default function App(){
                   {playing?<Pause/>:<Play/>}
                 </button>
 
-                <span>{fmt(time)} / {fmt(track.duration)}</span>
+                <span>
+                  {fmt(time)} / {fmt(track.duration)}
+                </span>
 
                 <input
                   type="range"
@@ -528,10 +597,13 @@ export default function App(){
                     }
                   }}
                 />
+
               </div>
 
               <div className="cues">
+
                 <b>Hot cues</b>
+
                 <div>
                   {track.cues.map((c,i)=>(
                     <button
@@ -550,10 +622,15 @@ export default function App(){
                     </button>
                   ))}
                 </div>
-                <small>Toca un pad para saltar a esa sección</small>
+
+                <small>
+                  Toca un pad para saltar a esa sección
+                </small>
+
               </div>
 
               <div className="actions">
+
                 <button onClick={save} disabled={saved}>
                   <Save size={18}/>
                   {saved?'Guardada ✓':'Guardar canción'}
@@ -575,14 +652,20 @@ export default function App(){
                 >
                   Nueva canción
                 </button>
+
               </div>
+
             </>
           )}
 
         </section>
       ):(
         <section className="panel library">
-          <h2><Library/> Biblioteca musical</h2>
+
+          <h2>
+            <Library/>
+            Biblioteca musical
+          </h2>
 
           {tracks.length===0?(
             <p className="muted">
@@ -590,11 +673,13 @@ export default function App(){
             </p>
           ):tracks.map(t=>(
             <div className="trackrow" key={t.id}>
+
               <button
                 className="trackinfo"
                 onClick={()=>selectSaved(t)}
               >
                 <b>{t.name}</b>
+
                 <span>
                   {t.bpm.toFixed(2)} BPM · {t.key} · <strong>{t.camelot}</strong>
                 </span>
@@ -621,8 +706,10 @@ export default function App(){
               >
                 <Trash2 size={17}/>
               </button>
+
             </div>
           ))}
+
         </section>
       )}
 
