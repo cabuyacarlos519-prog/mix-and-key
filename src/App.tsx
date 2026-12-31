@@ -130,11 +130,26 @@ function makeTrackName(t:Track){
   return `${Math.round(t.bpm)} - ${t.camelot} - ${base}.${ext}`;
 }
 
-function Waveform({bytes,progress}:{
+function Waveform({
+  bytes,
+  progress,
+  duration,
+  cues,
+  onCueClick,
+  onCueMove
+}:{
   bytes:ArrayBuffer;
   progress:number;
+  duration:number;
+  cues:Cue[];
+  onCueClick:(cue:Cue)=>void;
+  onCueMove:(index:number,time:number)=>void;
 }){
   const canvasRef=useRef<HTMLCanvasElement>(null);
+  const containerRef=useRef<HTMLDivElement>(null);
+  const draggingCue=useRef<number|null>(null);
+  const dragStartX=useRef(0);
+  const didDrag=useRef(false);
   const [peaks,setPeaks]=useState<number[]>([]);
 
   useEffect(()=>{
@@ -199,13 +214,124 @@ function Waveform({bytes,progress}:{
     });
   },[peaks,progress]);
 
+  function moveCue(e:React.PointerEvent<HTMLButtonElement>,index:number){
+    if(draggingCue.current!==index||!containerRef.current||duration<=0)return;
+
+    const rect=containerRef.current.getBoundingClientRect();
+    const position=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width));
+    const nextTime=position*duration;
+
+    if(Math.abs(e.clientX-dragStartX.current)>3){
+      didDrag.current=true;
+    }
+
+    if(didDrag.current){
+      onCueMove(index,Math.min(duration-0.1,Math.max(0,nextTime)));
+    }
+  }
+
   return(
-    <div style={{
-      width:'100%',background:'#111827',borderRadius:'10px',
-      padding:'8px',boxSizing:'border-box',marginBottom:'12px'
-    }}>
-      <canvas ref={canvasRef} width={1000} height={100}
-        style={{width:'100%',height:'75px',display:'block'}}/>
+    <div
+      ref={containerRef}
+      style={{
+        width:'100%',
+        background:'#111827',
+        borderRadius:'10px',
+        padding:'8px',
+        boxSizing:'border-box',
+        marginBottom:'12px',
+        position:'relative',
+        touchAction:'pan-y'
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        width={1000}
+        height={100}
+        style={{
+          width:'100%',
+          height:'75px',
+          display:'block'
+        }}
+      />
+
+      {cues.map((cue,index)=>{
+        const position=duration>0
+          ?Math.max(0,Math.min(100,cue.time/duration*100))
+          :0;
+
+        return(
+          <div
+            key={index}
+            style={{
+              position:'absolute',
+              left:`calc(8px + (100% - 16px) * ${position/100})`,
+              top:'8px',
+              bottom:'8px',
+              width:'2px',
+              transform:'translateX(-50%)',
+              background:cue.color,
+              pointerEvents:'none',
+              opacity:0.9
+            }}
+          >
+            <button
+              type="button"
+              title={`${cue.label} · ${fmt(cue.time)} · Arrastra para mover`}
+              onPointerDown={e=>{
+                e.preventDefault();
+                e.stopPropagation();
+                draggingCue.current=index;
+                dragStartX.current=e.clientX;
+                didDrag.current=false;
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={e=>moveCue(e,index)}
+              onPointerUp={e=>{
+                if(draggingCue.current===index){
+                  draggingCue.current=null;
+                  if(e.currentTarget.hasPointerCapture(e.pointerId)){
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                }
+              }}
+              onPointerCancel={()=>{
+                draggingCue.current=null;
+              }}
+              onClick={e=>{
+                e.stopPropagation();
+                if(!didDrag.current){
+                  onCueClick(cue);
+                }
+              }}
+              style={{
+                position:'absolute',
+                top:'50%',
+                left:'50%',
+                transform:'translate(-50%,-50%)',
+                width:'25px',
+                height:'25px',
+                minWidth:'25px',
+                padding:0,
+                borderRadius:'50%',
+                border:'2px solid white',
+                background:cue.color,
+                color:'#fff',
+                fontSize:'11px',
+                fontWeight:900,
+                display:'flex',
+                alignItems:'center',
+                justifyContent:'center',
+                cursor:'grab',
+                touchAction:'none',
+                boxShadow:'0 1px 5px #000'
+              }}
+            >
+              {String.fromCharCode(65+index)}
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -512,6 +638,21 @@ export default function App(){
     });
   }
 
+  function moveCue(index:number,nextTime:number){
+    if(!track)return;
+
+    const updatedCues=track.cues.map((cue,i)=>
+      i===index?{...cue,time:nextTime}:cue
+    );
+
+    setTrack({
+      ...track,
+      cues:updatedCues
+    });
+
+    setSaved(false);
+  }
+
   return(
     <main className="app">
       <header>
@@ -596,177 +737,185 @@ export default function App(){
                 </div>
 
                 {sortedBatch.map(t=>(
-                  <div className="batchTableRow" key={t.id}>
-                    <strong>{t.bpm.toFixed(2)}</strong>
-                    <span>{t.key}</span>
-                    <strong>{t.camelot}</strong>
-                    <span title={t.name}>{t.name}</span>
-                  </div>
-                ))}
-              </div>
+  <div className="batchTableRow" key={t.id}>
+    <strong>{t.bpm.toFixed(2)}</strong>
+    <span>{t.key}</span>
+    <strong>{t.camelot}</strong>
+    <span title={t.name}>{t.name}</span>
+  </div>
+))}
+</div>
 
-              <button className="zipButton" onClick={downloadZip} disabled={zipBusy}>
-                <Download size={19}/>
-                {zipBusy?'Creando ZIP…':'Descargar todas en ZIP'}
-              </button>
+<button className="zipButton" onClick={downloadZip} disabled={zipBusy}>
+  <Download size={19}/>
+  {zipBusy?'Creando ZIP…':'Descargar todas en ZIP'}
+</button>
 
-              {batchErrors.length>0&&(
-                <div className="batchWarnings">
-                  <b>No se pudieron analizar {batchErrors.length} archivos:</b>
-                  {batchErrors.map((file,i)=><p key={i}>{file}</p>)}
-                </div>
-              )}
-            </div>
-          )}
+{batchErrors.length>0&&(
+  <div className="batchWarnings">
+    <b>No se pudieron analizar {batchErrors.length} archivos:</b>
+    {batchErrors.map((file,i)=><p key={i}>{file}</p>)}
+  </div>
+)}
+</div>
+)}
 
-          {!track?(
-            <div className="empty">
-              <div className="vinyl"><Disc3 size={78}/></div>
-              <h2>{busy?'Analizando canciones…':'Descubre el BPM y la tonalidad'}</h2>
-              <p>
-                {busy?'Procesando el audio en este dispositivo':
-                'Sube una canción para conocer su tempo y su clave Camelot'}
-              </p>
+{!track?(
+  <div className="empty">
+    <div className="vinyl"><Disc3 size={78}/></div>
+    <h2>{busy?'Analizando canciones…':'Descubre el BPM y la tonalidad'}</h2>
+    <p>
+      {busy?'Procesando el audio en este dispositivo':
+      'Sube una canción para conocer su tempo y su clave Camelot'}
+    </p>
 
-              {busy?(
-                <div className="progress"><i/></div>
-              ):(
-                <label className="upload">
-                  <Upload/> Subir canción
-                  <input
-                    type="file"
-                    accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.aiff,.webm"
-                    onChange={e=>e.target.files?.[0]&&load(e.target.files[0])}
-                  />
-                </label>
-              )}
-            </div>
-          ):(
-            <>
-              <div className="resultHead">
-                <span className="tag">ANÁLISIS COMPLETADO</span>
-                <h2>{track.name}</h2>
-              </div>
+    {busy?(
+      <div className="progress"><i/></div>
+    ):(
+      <label className="upload">
+        <Upload/> Subir canción
+        <input
+          type="file"
+          accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.aiff,.webm"
+          onChange={e=>e.target.files?.[0]&&load(e.target.files[0])}
+        />
+      </label>
+    )}
+  </div>
+):(
+  <>
+    <div className="resultHead">
+      <span className="tag">ANÁLISIS COMPLETADO</span>
+      <h2>{track.name}</h2>
+    </div>
 
-              <div className="metrics">
-                <article><small>BPM</small><strong>{track.bpm.toFixed(2)}</strong></article>
-                <article><small>TONALIDAD</small><strong>{track.key}</strong></article>
-              </div>
+    <div className="metrics">
+      <article><small>BPM</small><strong>{track.bpm.toFixed(2)}</strong></article>
+      <article><small>TONALIDAD</small><strong>{track.key}</strong></article>
+    </div>
 
-              <div className="camelot">
-                <small>CAMELOT</small>
-                <b>{track.camelot}</b>
-                <p>Confianza estimada: {track.confidence}%</p>
-              </div>
+    <div className="camelot">
+      <small>CAMELOT</small>
+      <b>{track.camelot}</b>
+      <p>Confianza estimada: {track.confidence}%</p>
+    </div>
 
-              <div className="player">
-                <audio ref={audio} src={url.current} onEnded={()=>setPlaying(false)}/>
-                <Waveform bytes={track.bytes} progress={track.duration>0?time/track.duration:0}/>
+    <div className="player">
+      <audio ref={audio} src={url.current} onEnded={()=>setPlaying(false)}/>
 
-                <button onClick={togglePlay}>
-                  {playing?<Pause/>:<Play/>}
-                </button>
+      <Waveform
+        bytes={track.bytes}
+        progress={track.duration>0?time/track.duration:0}
+        duration={track.duration}
+        cues={track.cues}
+        onCueClick={playCue}
+        onCueMove={moveCue}
+      />
 
-                <span>{fmt(time)} / {fmt(track.duration)}</span>
+      <button onClick={togglePlay}>
+        {playing?<Pause/>:<Play/>}
+      </button>
 
-                <input
-                  type="range"
-                  min="0"
-                  max={track.duration}
-                  value={time}
-                  onChange={e=>{
-                    if(audio.current)audio.current.currentTime=Number(e.target.value);
-                  }}
-                />
-              </div>
+      <span>{fmt(time)} / {fmt(track.duration)}</span>
 
-              <div className="cues">
-                <b>8 Hot Cues automáticos</b>
-                <div>
-                  {track.cues.map((c,i)=>(
-                    <button
-                      key={i}
-                      style={{background:c.color}}
-                      title={`${c.label} · ${fmt(c.time)}`}
-                      onClick={()=>playCue(c)}
-                    >
-                      {String.fromCharCode(65+i)}
-                    </button>
-                  ))}
-                </div>
-                <small>
-                  Toca A–H para saltar al punto correspondiente.
-                </small>
-                <div style={{
-                  display:'grid',
-                 gridTemplateColumns:'repeat(2,minmax(0,1fr))',
-                  gap:'6px',
-                  marginTop:'10px'
-                }}>
-                  {track.cues.map((c,i)=>(
-                    <small key={i} style={{
-                      color:c.color,
-                      background:'#111827',
-                      padding:'6px',
-                      borderRadius:'6px'
-                    }}>
-                      {String.fromCharCode(65+i)} · {fmt(c.time)}
-                    </small>
-                  ))}
-                </div>
-              </div>
+      <input
+        type="range"
+        min="0"
+        max={track.duration}
+        value={time}
+        onChange={e=>{
+          if(audio.current)audio.current.currentTime=Number(e.target.value);
+        }}
+      />
+    </div>
 
-              <div className="actions">
-                <button onClick={save} disabled={saved}>
-                  <Save size={18}/>
-                  {saved?'Guardada ✓':'Guardar canción'}
-                </button>
+    <div className="cues">
+      <b>8 Hot Cues automáticos</b>
+      <div>
+        {track.cues.map((c,i)=>(
+          <button
+            key={i}
+            style={{background:c.color}}
+            title={`${c.label} · ${fmt(c.time)}`}
+            onClick={()=>playCue(c)}
+          >
+            {String.fromCharCode(65+i)}
+          </button>
+        ))}
+      </div>
+      <small>
+        Toca A–H para saltar al punto. También puedes arrastrar los marcadores de la onda.
+      </small>
+      <div style={{
+        display:'grid',
+        gridTemplateColumns:'repeat(2,minmax(0,1fr))',
+        gap:'6px',
+        marginTop:'10px'
+      }}>
+        {track.cues.map((c,i)=>(
+          <small key={i} style={{
+            color:c.color,
+            background:'#111827',
+            padding:'6px',
+            borderRadius:'6px'
+          }}>
+            {String.fromCharCode(65+i)} · {fmt(c.time)}
+          </small>
+        ))}
+      </div>
+    </div>
 
-                <button onClick={download}>
-                  <Share2 size={18}/> Guardar / descargar
-                </button>
+    <div className="actions">
+      <button onClick={save} disabled={saved}>
+        <Save size={18}/>
+        {saved?'Guardada ✓':'Guardar canción'}
+      </button>
 
-                <button className="ghost" onClick={()=>{
-                  setTrack(null);
-                  setPlaying(false);
-                  setSaved(false);
-                  setTime(0);
-                  if(audio.current)audio.current.pause();
-                }}>
-                  Nueva canción
-                </button>
-              </div>
-            </>
-          )}
-        </section>
-      ):(
-        <section className="panel library">
-          <h2><Library/> Biblioteca musical</h2>
+      <button onClick={download}>
+        <Share2 size={18}/> Guardar / descargar
+      </button>
 
-          {tracks.length===0?(
-            <p className="muted">
-              Todavía no tienes canciones guardadas. Analiza una canción para comenzar.
-            </p>
-          ):(
-            tracks.map(t=>(
-              <div className="trackrow" key={t.id}>
-                <button className="trackinfo" onClick={()=>selectSaved(t)}>
-                  <b>{t.name}</b>
-                  <span>{t.bpm.toFixed(2)} BPM · {t.key} · <strong>{t.camelot}</strong></span>
-                </button>
+      <button className="ghost" onClick={()=>{
+        setTrack(null);
+        setPlaying(false);
+        setSaved(false);
+        setTime(0);
+        if(audio.current)audio.current.pause();
+      }}>
+        Nueva canción
+      </button>
+    </div>
+  </>
+)}
+</section>
+):(
+  <section className="panel library">
+    <h2><Library/> Biblioteca musical</h2>
 
-                <button
-                  className="deleteButton"
-                  title="Eliminar canción"
-                  onClick={()=>deleteSaved(t.id)}
-                >
-                  <Trash2 size={18}/>
-                </button>
-              </div>
-            ))
-          )}
-        </section>
-      )}
-    </main>
-  );
+    {tracks.length===0?(
+      <p className="muted">
+        Todavía no tienes canciones guardadas. Analiza una canción para comenzar.
+      </p>
+    ):(
+      tracks.map(t=>(
+        <div className="trackrow" key={t.id}>
+          <button className="trackinfo" onClick={()=>selectSaved(t)}>
+            <b>{t.name}</b>
+            <span>{t.bpm.toFixed(2)} BPM · {t.key} · <strong>{t.camelot}</strong></span>
+          </button>
+
+          <button
+            className="deleteButton"
+            title="Eliminar canción"
+            onClick={()=>deleteSaved(t.id)}
+          >
+            <Trash2 size={18}/>
+          </button>
+        </div>
+      ))
+    )}
+  </section>
+)}
+</main>
+);
 }
