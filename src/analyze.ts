@@ -348,7 +348,8 @@ function detectKey(samples: Float32Array, sampleRate: number) {
 }
 
 function detectBpm(samples: Float32Array, sampleRate: number) {
-  const fftSize = 2048;
+  // Análisis espectral con mayor resolución de frecuencias.
+  const fftSize = 4096;
   const hop = 1024;
   const frameRate = sampleRate / hop;
 
@@ -362,14 +363,34 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
   const onset: number[] = [];
 
-  const minBin = Math.max(
+  const lowMin = Math.max(
     1,
-    Math.floor(70 * fftSize / sampleRate)
+    Math.floor(35 * fftSize / sampleRate)
   );
 
-  const maxBin = Math.min(
+  const lowMax = Math.min(
     fftSize / 2 - 1,
-    Math.ceil(7000 * fftSize / sampleRate)
+    Math.ceil(180 * fftSize / sampleRate)
+  );
+
+  const midMin = Math.max(
+    1,
+    Math.floor(180 * fftSize / sampleRate)
+  );
+
+  const midMax = Math.min(
+    fftSize / 2 - 1,
+    Math.ceil(2000 * fftSize / sampleRate)
+  );
+
+  const highMin = Math.max(
+    1,
+    Math.floor(2000 * fftSize / sampleRate)
+  );
+
+  const highMax = Math.min(
+    fftSize / 2 - 1,
+    Math.ceil(8000 * fftSize / sampleRate)
   );
 
   for (
@@ -392,24 +413,50 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
     fft(re, im);
 
-    let flux = 0;
+    let lowFlux = 0;
+    let midFlux = 0;
+    let highFlux = 0;
 
-    for (let bin = minBin; bin <= maxBin; bin++) {
+    let lowCount = 0;
+    let midCount = 0;
+    let highCount = 0;
+
+    for (let bin = 1; bin < fftSize / 2; bin++) {
       const magnitude = Math.sqrt(
         re[bin] * re[bin] + im[bin] * im[bin]
       );
 
       const compressed = Math.log1p(magnitude);
-      const difference = compressed - previous[bin];
-
-      if (difference > 0) {
-        flux += difference;
-      }
+      const difference = Math.max(
+        0,
+        compressed - previous[bin]
+      );
 
       previous[bin] = compressed;
+
+      if (bin >= lowMin && bin <= lowMax) {
+        lowFlux += difference;
+        lowCount++;
+      } else if (bin >= midMin && bin <= midMax) {
+        midFlux += difference;
+        midCount++;
+      } else if (bin >= highMin && bin <= highMax) {
+        highFlux += difference;
+        highCount++;
+      }
     }
 
-    onset.push(flux);
+    const low = lowCount > 0 ? lowFlux / lowCount : 0;
+    const mid = midCount > 0 ? midFlux / midCount : 0;
+    const high = highCount > 0 ? highFlux / highCount : 0;
+
+    // Da más importancia a graves y medios,
+    // sin eliminar la información de los agudos.
+    onset.push(
+      low * 0.50 +
+      mid * 0.35 +
+      high * 0.15
+    );
   }
 
   if (onset.length < 20) {
@@ -437,8 +484,10 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     return (a + 2 * b + c) / 4;
   });
 
-  const minBpm = 55;
-  const maxBpm = 200;
+  // Se analiza un rango amplio para no excluir
+  // tempos reales de reggaetón, guaracha y hard bounce.
+  const minBpm = 50;
+  const maxBpm = 210;
 
   const minLag = Math.max(
     2,
@@ -498,7 +547,10 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
         (previousScore - nextScore) /
         denominator;
 
-      adjustment = Math.max(-0.5, Math.min(0.5, adjustment));
+      adjustment = Math.max(
+        -0.5,
+        Math.min(0.5, adjustment)
+      );
     }
 
     const refinedLag = lag + adjustment;
@@ -506,6 +558,7 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
     if (bpm < minBpm || bpm > maxBpm) continue;
 
+    // Compara el pulso con sus posibles mitades y dobles.
     const halfScore = scores[Math.round(lag / 2)] || 0;
     const doubleScore = scores[lag * 2] || 0;
 
@@ -551,10 +604,9 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     )
   );
 
-  // Normaliza únicamente los tempos fuera del rango
-  // habitual de mezcla, sin alterar los que ya son válidos.
   let finalBpm = best.bpm;
 
+  // Conserva la normalización anterior.
   while (finalBpm < 70) {
     finalBpm *= 2;
   }
