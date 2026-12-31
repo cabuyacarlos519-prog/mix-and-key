@@ -347,11 +347,6 @@ function detectKey(samples: Float32Array, sampleRate: number) {
   };
 }
 
-/**
- * Detecta el BPM mediante flujo espectral y autocorrelación.
- * Examina un rango amplio de tempos y compara posibles
- * interpretaciones de medio tiempo y doble tiempo.
- */
 function detectBpm(samples: Float32Array, sampleRate: number) {
   const fftSize = 2048;
   const hop = 1024;
@@ -405,7 +400,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
       );
 
       const compressed = Math.log1p(magnitude);
-
       const difference = compressed - previous[bin];
 
       if (difference > 0) {
@@ -422,7 +416,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     return { bpm: 0, confidence: 0 };
   }
 
-  // Reduce el ruido y centra la señal de ataques.
   const mean =
     onset.reduce((sum, value) => sum + value, 0) /
     onset.length;
@@ -436,7 +429,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     return { bpm: 0, confidence: 0 };
   }
 
-  // Suavizado ligero de la envolvente.
   const smoothed = centered.map((_, i) => {
     const a = centered[Math.max(0, i - 1)];
     const b = centered[i];
@@ -460,11 +452,11 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
   const scores: number[] = [];
 
-  // Autocorrelación normalizada para cada posible periodo.
   for (let lag = minLag; lag <= maxLag; lag++) {
     let sum = 0;
     let energyA = 0;
     let energyB = 0;
+
     const count = smoothed.length - lag;
 
     for (let i = 0; i < count; i++) {
@@ -496,7 +488,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     const previousScore = scores[lag - 1] || 0;
     const nextScore = scores[lag + 1] || 0;
 
-    // Refinamiento submuestra del periodo.
     const denominator =
       previousScore - 2 * score + nextScore;
 
@@ -515,8 +506,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
     if (bpm < minBpm || bpm > maxBpm) continue;
 
-    // Se comprueban también los periodos relacionados
-    // para no ignorar posibles mitades y dobles tiempos.
     const halfScore = scores[Math.round(lag / 2)] || 0;
     const doubleScore = scores[lag * 2] || 0;
 
@@ -539,8 +528,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
   const best = candidates[0];
 
-  // Entre candidatos muy cercanos, evita favorecer
-  // pequeñas diferencias causadas por el redondeo.
   const nearby = candidates.filter(candidate =>
     Math.abs(candidate.bpm - best.bpm) < 1.5
   );
@@ -564,8 +551,20 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     )
   );
 
+  // Normaliza únicamente los tempos fuera del rango
+  // habitual de mezcla, sin alterar los que ya son válidos.
+  let finalBpm = best.bpm;
+
+  while (finalBpm < 70) {
+    finalBpm *= 2;
+  }
+
+  while (finalBpm > 180) {
+    finalBpm /= 2;
+  }
+
   return {
-    bpm: Math.round(best.bpm * 100) / 100,
+    bpm: Math.round(finalBpm * 100) / 100,
     confidence
   };
 }
