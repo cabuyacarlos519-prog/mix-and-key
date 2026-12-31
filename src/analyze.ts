@@ -347,21 +347,22 @@ function detectKey(samples: Float32Array, sampleRate: number) {
   };
 }
 
-function detectBpm(samples: Float32Array, sampleRate: number) {
-  // Análisis espectral con mayor resolución de frecuencias.
+// Calcula el flujo espectral de una señal de audio.
+function calculateOnsets(
+  samples: Float32Array,
+  sampleRate: number
+) {
   const fftSize = 4096;
   const hop = 1024;
-  const frameRate = sampleRate / hop;
-
-  if (samples.length < fftSize * 10) {
-    return { bpm: 0, confidence: 0 };
-  }
-
   const previous = new Float32Array(fftSize / 2);
+
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
 
-  const onset: number[] = [];
+  const low: number[] = [];
+  const mid: number[] = [];
+  const high: number[] = [];
+  const broad: number[] = [];
 
   const lowMin = Math.max(
     1,
@@ -393,6 +394,16 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     Math.ceil(8000 * fftSize / sampleRate)
   );
 
+  const broadMin = Math.max(
+    1,
+    Math.floor(70 * fftSize / sampleRate)
+  );
+
+  const broadMax = Math.min(
+    fftSize / 2 - 1,
+    Math.ceil(7000 * fftSize / sampleRate)
+  );
+
   for (
     let start = 0;
     start + fftSize <= samples.length;
@@ -416,10 +427,12 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     let lowFlux = 0;
     let midFlux = 0;
     let highFlux = 0;
+    let broadFlux = 0;
 
     let lowCount = 0;
     let midCount = 0;
     let highCount = 0;
+    let broadCount = 0;
 
     for (let bin = 1; bin < fftSize / 2; bin++) {
       const magnitude = Math.sqrt(
@@ -427,6 +440,7 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
       );
 
       const compressed = Math.log1p(magnitude);
+
       const difference = Math.max(
         0,
         compressed - previous[bin]
@@ -437,68 +451,54 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
       if (bin >= lowMin && bin <= lowMax) {
         lowFlux += difference;
         lowCount++;
-      } else if (bin >= midMin && bin <= midMax) {
+      }
+
+      if (bin >= midMin && bin <= midMax) {
         midFlux += difference;
         midCount++;
-      } else if (bin >= highMin && bin <= highMax) {
+      }
+
+      if (bin >= highMin && bin <= highMax) {
         highFlux += difference;
         highCount++;
       }
+
+      if (bin >= broadMin && bin <= broadMax) {
+        broadFlux += difference;
+        broadCount++;
+      }
     }
 
-    const low = lowCount > 0 ? lowFlux / lowCount : 0;
-    const mid = midCount > 0 ? midFlux / midCount : 0;
-    const high = highCount > 0 ? highFlux / highCount : 0;
-
-    // Da más importancia a graves y medios,
-    // sin eliminar la información de los agudos.
-    onset.push(
-      low * 0.50 +
-      mid * 0.35 +
-      high * 0.15
-    );
+    low.push(lowCount > 0 ? lowFlux / lowCount : 0);
+    mid.push(midCount > 0 ? midFlux / midCount : 0);
+    high.push(highCount > 0 ? highFlux / highCount : 0);
+    broad.push(broadCount > 0 ? broadFlux / broadCount : 0);
   }
 
-  if (onset.length < 20) {
-    return { bpm: 0, confidence: 0 };
-  }
+  return { low, mid, high, broad };
+}
 
+function smoothSignal(values: number[]) {
   const mean =
-    onset.reduce((sum, value) => sum + value, 0) /
-    onset.length;
+    values.reduce((sum, value) => sum + value, 0) /
+    Math.max(1, values.length);
 
-  const centered = onset.map(value => value - mean);
+  const centered = values.map(value => value - mean);
 
-  const energy =
-    centered.reduce((sum, value) => sum + value * value, 0);
-
-  if (energy < 0.000001) {
-    return { bpm: 0, confidence: 0 };
-  }
-
-  const smoothed = centered.map((_, i) => {
+  return centered.map((_, i) => {
     const a = centered[Math.max(0, i - 1)];
     const b = centered[i];
     const c = centered[Math.min(centered.length - 1, i + 1)];
 
     return (a + 2 * b + c) / 4;
   });
+}
 
-  // Se analiza un rango amplio para no excluir
-  // tempos reales de reggaetón, guaracha y hard bounce.
-  const minBpm = 50;
-  const maxBpm = 210;
-
-  const minLag = Math.max(
-    2,
-    Math.floor(frameRate * 60 / maxBpm)
-  );
-
-  const maxLag = Math.min(
-    Math.ceil(frameRate * 60 / minBpm),
-    Math.floor(smoothed.length / 2)
-  );
-
+function calculateAutocorrelation(
+  values: number[],
+  minLag: number,
+  maxLag: number
+) {
   const scores: number[] = [];
 
   for (let lag = minLag; lag <= maxLag; lag++) {
@@ -506,11 +506,11 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
     let energyA = 0;
     let energyB = 0;
 
-    const count = smoothed.length - lag;
+    const count = values.length - lag;
 
     for (let i = 0; i < count; i++) {
-      const a = smoothed[i];
-      const b = smoothed[i + lag];
+      const a = values[i];
+      const b = values[i + lag];
 
       sum += a * b;
       energyA += a * a;
@@ -524,18 +524,92 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
       : 0;
   }
 
+  return scores;
+}
+
+function detectBpm(samples: Float32Array, sampleRate: number) {
+  const fftSize = 4096;
+  const hop = 1024;
+  const frameRate = sampleRate / hop;
+
+  if (samples.length < fftSize * 10) {
+    return { bpm: 0, confidence: 0 };
+  }
+
+  const signals = calculateOnsets(samples, sampleRate);
+
+  if (signals.broad.length < 20) {
+    return { bpm: 0, confidence: 0 };
+  }
+
+  const minBpm = 50;
+  const maxBpm = 210;
+
+  const minLag = Math.max(
+    2,
+    Math.floor(frameRate * 60 / maxBpm)
+  );
+
+  const maxLag = Math.min(
+    Math.ceil(frameRate * 60 / minBpm),
+    Math.floor(signals.broad.length / 2)
+  );
+
+  const lowSignal = smoothSignal(signals.low);
+  const midSignal = smoothSignal(signals.mid);
+  const highSignal = smoothSignal(signals.high);
+  const broadSignal = smoothSignal(signals.broad);
+
+  const lowScores = calculateAutocorrelation(
+    lowSignal, minLag, maxLag
+  );
+
+  const midScores = calculateAutocorrelation(
+    midSignal, minLag, maxLag
+  );
+
+  const highScores = calculateAutocorrelation(
+    highSignal, minLag, maxLag
+  );
+
+  const broadScores = calculateAutocorrelation(
+    broadSignal, minLag, maxLag
+  );
+
   const candidates: {
     bpm: number;
     score: number;
   }[] = [];
 
   for (let lag = minLag; lag <= maxLag; lag++) {
-    const score = scores[lag] || 0;
+    const low = lowScores[lag] || 0;
+    const mid = midScores[lag] || 0;
+    const high = highScores[lag] || 0;
+    const broad = broadScores[lag] || 0;
+
+    // La señal general evita que una sola banda
+    // domine por completo la detección del tempo.
+    const score =
+      Math.max(0, low) * 0.35 +
+      Math.max(0, mid) * 0.20 +
+      Math.max(0, high) * 0.10 +
+      Math.max(0, broad) * 0.35;
 
     if (score <= 0) continue;
 
-    const previousScore = scores[lag - 1] || 0;
-    const nextScore = scores[lag + 1] || 0;
+    const previousScore = (
+      Math.max(0, lowScores[lag - 1] || 0) * 0.35 +
+      Math.max(0, midScores[lag - 1] || 0) * 0.20 +
+      Math.max(0, highScores[lag - 1] || 0) * 0.10 +
+      Math.max(0, broadScores[lag - 1] || 0) * 0.35
+    );
+
+    const nextScore = (
+      Math.max(0, lowScores[lag + 1] || 0) * 0.35 +
+      Math.max(0, midScores[lag + 1] || 0) * 0.20 +
+      Math.max(0, highScores[lag + 1] || 0) * 0.10 +
+      Math.max(0, broadScores[lag + 1] || 0) * 0.35
+    );
 
     const denominator =
       previousScore - 2 * score + nextScore;
@@ -558,14 +632,28 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
     if (bpm < minBpm || bpm > maxBpm) continue;
 
-    // Compara el pulso con sus posibles mitades y dobles.
-    const halfScore = scores[Math.round(lag / 2)] || 0;
-    const doubleScore = scores[lag * 2] || 0;
+    // Considera también las relaciones de mitad y doble tempo.
+    const halfLag = Math.round(lag / 2);
+    const doubleLag = lag * 2;
+
+    const halfScore = (
+      Math.max(0, lowScores[halfLag] || 0) * 0.35 +
+      Math.max(0, midScores[halfLag] || 0) * 0.20 +
+      Math.max(0, highScores[halfLag] || 0) * 0.10 +
+      Math.max(0, broadScores[halfLag] || 0) * 0.35
+    );
+
+    const doubleScore = (
+      Math.max(0, lowScores[doubleLag] || 0) * 0.35 +
+      Math.max(0, midScores[doubleLag] || 0) * 0.20 +
+      Math.max(0, highScores[doubleLag] || 0) * 0.10 +
+      Math.max(0, broadScores[doubleLag] || 0) * 0.35
+    );
 
     const combinedScore =
       score * 0.70 +
-      Math.max(0, halfScore) * 0.15 +
-      Math.max(0, doubleScore) * 0.15;
+      halfScore * 0.15 +
+      doubleScore * 0.15;
 
     candidates.push({
       bpm,
@@ -606,7 +694,6 @@ function detectBpm(samples: Float32Array, sampleRate: number) {
 
   let finalBpm = best.bpm;
 
-  // Conserva la normalización anterior.
   while (finalBpm < 70) {
     finalBpm *= 2;
   }
