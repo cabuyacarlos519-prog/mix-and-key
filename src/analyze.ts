@@ -1,16 +1,16 @@
 const NOTES = [
-  'Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa',
-  'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'
+  "Do", "Do#", "Re", "Re#", "Mi", "Fa",
+  "Fa#", "Sol", "Sol#", "La", "La#", "Si"
 ];
 
 const CAM_MINOR = [
-  '5A', '12A', '7A', '2A', '9A', '4A',
-  '11A', '6A', '1A', '8A', '3A', '10A'
+  "5A", "12A", "7A", "2A", "9A", "4A",
+  "11A", "6A", "1A", "8A", "3A", "10A"
 ];
 
 const CAM_MAJOR = [
-  '8B', '3B', '10B', '5B', '12B', '7B',
-  '2B', '9B', '4B', '11B', '6B', '1B'
+  "8B", "3B", "10B", "5B", "12B", "7B",
+  "2B", "9B", "4B", "11B", "6B", "1B"
 ];
 
 export type Analysis = {
@@ -21,328 +21,465 @@ export type Analysis = {
   confidence: number;
 };
 
-function fft(re: Float64Array, im: Float64Array) {
+const MAJOR_PROFILE = [
+  6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
+  2.52, 5.19, 2.39, 3.66, 2.29, 2.88
+];
+
+const MINOR_PROFILE = [
+  6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
+  2.54, 4.75, 3.98, 2.69, 3.34, 3.17
+];
+
+function fft(re: Float32Array, im: Float32Array) {
   const n = re.length;
 
-  for (let i = 1, j = 0; i < n; i++) {
+  let j = 0;
+
+  for (let i = 1; i < n; i++) {
     let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
+
+    while (j & bit) {
+      j ^= bit;
+      bit >>= 1;
+    }
+
     j ^= bit;
 
     if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
     }
   }
 
   for (let len = 2; len <= n; len <<= 1) {
     const angle = -2 * Math.PI / len;
-    const wr0 = Math.cos(angle);
-    const wi0 = Math.sin(angle);
+    const wlenRe = Math.cos(angle);
+    const wlenIm = Math.sin(angle);
 
     for (let i = 0; i < n; i += len) {
       let wr = 1;
       let wi = 0;
 
-      for (let j = 0; j < len / 2; j++) {
-        const u = i + j;
-        const v = i + j + len / 2;
+      for (let k = 0; k < len / 2; k++) {
+        const uRe = re[i + k];
+        const uIm = im[i + k];
 
-        const tr = re[v] * wr - im[v] * wi;
-        const ti = re[v] * wi + im[v] * wr;
+        const vRe =
+          re[i + k + len / 2] * wr -
+          im[i + k + len / 2] * wi;
 
-        re[v] = re[u] - tr;
-        im[v] = im[u] - ti;
-        re[u] += tr;
-        im[u] += ti;
+        const vIm =
+          re[i + k + len / 2] * wi +
+          im[i + k + len / 2] * wr;
 
-        const nextWr = wr * wr0 - wi * wi0;
-        wi = wr * wi0 + wi * wr0;
+        re[i + k] = uRe + vRe;
+        im[i + k] = uIm + vIm;
+
+        re[i + k + len / 2] = uRe - vRe;
+        im[i + k + len / 2] = uIm - vIm;
+
+        const nextWr = wr * wlenRe - wi * wlenIm;
+        wi = wr * wlenIm + wi * wlenRe;
         wr = nextWr;
       }
     }
   }
 }
 
-export async function analyze(file: Blob): Promise<Analysis> {
-  const AudioCtx =
-    window.AudioContext ||
-    (window as any).webkitAudioContext;
+function correlation(a: number[], b: number[]) {
+  const meanA = a.reduce((s, v) => s + v, 0) / a.length;
+  const meanB = b.reduce((s, v) => s + v, 0) / b.length;
 
-  if (!AudioCtx) {
-    throw new Error('Audio no compatible');
+  let numerator = 0;
+  let denominatorA = 0;
+  let denominatorB = 0;
+
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] - meanA;
+    const y = b[i] - meanB;
+
+    numerator += x * y;
+    denominatorA += x * x;
+    denominatorB += y * y;
   }
 
-  const ctx = new AudioCtx();
-  let buf: AudioBuffer;
-
-  try {
-    buf = await ctx.decodeAudioData(await file.arrayBuffer());
-  } finally {
-    await ctx.close();
-  }
-
-  const sr = buf.sampleRate;
-  const n = buf.length;
-  const mono = new Float32Array(n);
-
-  for (let c = 0; c < buf.numberOfChannels; c++) {
-    const channel = buf.getChannelData(c);
-
-    for (let i = 0; i < n; i++) {
-      mono[i] += channel[i] / buf.numberOfChannels;
-    }
-  }
-
-  // BPM: se conserva el método que ya probamos.
-  const hop = 512;
-  const win = 1024;
-  const env: number[] = [];
-  let previous = 0;
-
-  for (let p = 0; p < n; p += hop) {
-    let energy = 0;
-    let count = 0;
-
-    for (let j = 0; j < win && p + j < n; j += 4) {
-      const x = mono[p + j];
-      energy += x * x;
-      count++;
-    }
-
-    const rms = Math.sqrt(energy / Math.max(1, count));
-    env.push(Math.max(0, rms - previous));
-    previous = rms;
-  }
-
-  const minLag = Math.max(
-    1,
-    Math.floor(60 * sr / (220 * hop))
+  const denominator = Math.sqrt(
+    denominatorA * denominatorB
   );
 
-  const maxLag = Math.min(
-    env.length - 2,
-    Math.ceil(60 * sr / (40 * hop))
-  );
+  return denominator > 0 ? numerator / denominator : 0;
+}
 
-  let bestLag = minLag;
-  let bestScore = -1;
+function getKeyScores(chroma: number[]) {
+  const results: {
+    key: string;
+    camelot: string;
+    score: number;
+    root: number;
+    mode: "major" | "minor";
+  }[] = [];
 
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let sum = 0;
-    let a = 0;
-    let b = 0;
+  for (let root = 0; root < 12; root++) {
+    const major = MAJOR_PROFILE.map(
+      (_, i) => MAJOR_PROFILE[(i - root + 12) % 12]
+    );
 
-    for (let i = lag; i < env.length; i++) {
-      const x = env[i];
-      const y = env[i - lag];
+    const minor = MINOR_PROFILE.map(
+      (_, i) => MINOR_PROFILE[(i - root + 12) % 12]
+    );
 
-      sum += x * y;
-      a += x * x;
-      b += y * y;
-    }
+    results.push({
+      key: `${NOTES[root]} mayor`,
+      camelot: CAM_MAJOR[root],
+      score: correlation(chroma, major),
+      root,
+      mode: "major"
+    });
 
-    const score = sum / Math.sqrt(a * b || 1);
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestLag = lag;
-    }
+    results.push({
+      key: `${NOTES[root]} menor`,
+      camelot: CAM_MINOR[root],
+      score: correlation(chroma, minor),
+      root,
+      mode: "minor"
+    });
   }
 
-  let bpm = 60 * sr / (bestLag * hop);
+  return results.sort((a, b) => b.score - a.score);
+}
 
-  while (bpm < 70) bpm *= 2;
-  while (bpm > 180) bpm /= 2;
+function normalizeChroma(chroma: number[]) {
+  const total = chroma.reduce((sum, value) => sum + value, 0);
 
-  // TONALIDAD: análisis de armónicos y chroma.
+  if (total <= 0) return chroma.map(() => 0);
+
+  return chroma.map(value => value / total);
+}
+
+function analyzeSegment(
+  samples: Float32Array,
+  sampleRate: number,
+  start: number,
+  end: number
+) {
   const fftSize = 8192;
-  const chroma = new Float64Array(12);
-  const hann = new Float64Array(fftSize);
-  const magnitudes = new Float64Array(fftSize / 2);
+  const chroma = new Array(12).fill(0);
 
-  for (let i = 0; i < fftSize; i++) {
-    hann[i] = 0.5 - 0.5 * Math.cos(
-      2 * Math.PI * i / (fftSize - 1)
-    );
-  }
+  const segmentLength = Math.max(1, end - start);
+  const frameCount = 10;
 
-  const frameCount = Math.max(
-    1,
-    Math.min(48, Math.ceil(n / 4096))
-  );
+  for (let frame = 0; frame < frameCount; frame++) {
+    const position =
+      start +
+      Math.floor(
+        (segmentLength - fftSize) *
+        (frameCount === 1 ? 0 : frame / (frameCount - 1))
+      );
 
-  for (let f = 0; f < frameCount; f++) {
-    const re = new Float64Array(fftSize);
-    const im = new Float64Array(fftSize);
-
-    const start = Math.floor(
-      f * Math.max(0, n - fftSize) /
-      Math.max(1, frameCount - 1)
+    const offset = Math.max(
+      0,
+      Math.min(samples.length - fftSize, position)
     );
 
-    for (let j = 0; j < fftSize; j++) {
-      const sample = start + j < n
-        ? mono[start + j]
-        : 0;
+    const re = new Float32Array(fftSize);
+    const im = new Float32Array(fftSize);
 
-      re[j] = sample * hann[j];
+    for (let i = 0; i < fftSize; i++) {
+      const window =
+        0.5 -
+        0.5 * Math.cos(
+          (2 * Math.PI * i) / (fftSize - 1)
+        );
+
+      re[i] = samples[offset + i] * window;
     }
 
     fft(re, im);
 
-    for (let k = 0; k < fftSize / 2; k++) {
-      magnitudes[k] = Math.sqrt(
-        re[k] * re[k] + im[k] * im[k]
+    const magnitudes = new Float32Array(fftSize / 2);
+
+    for (let bin = 1; bin < fftSize / 2; bin++) {
+      magnitudes[bin] = Math.sqrt(
+        re[bin] * re[bin] + im[bin] * im[bin]
       );
     }
 
-    const frameChroma = new Float64Array(12);
+    for (let bin = 2; bin < fftSize / 2; bin++) {
+      const frequency = (bin * sampleRate) / fftSize;
 
-    // Busca cada nota en su frecuencia fundamental
-    // y en sus armónicos superiores.
-    for (let midi = 36; midi <= 84; midi++) {
-      const fundamental = 440 * Math.pow(
-        2,
-        (midi - 69) / 12
-      );
+      if (frequency < 55 || frequency > 5000) continue;
 
-      let salience = 0;
-
-      for (let h = 1; h <= 6; h++) {
-        const hz = fundamental * h;
-
-        if (hz >= sr / 2 || hz > 5000) break;
-
-        const bin = hz * fftSize / sr;
-        const center = Math.round(bin);
-
-        let peak = 0;
-
-        for (let offset = -1; offset <= 1; offset++) {
-          const index = center + offset;
-
-          if (
-            index > 0 &&
-            index < magnitudes.length
-          ) {
-            peak = Math.max(
-              peak,
-              magnitudes[index]
-            );
-          }
-        }
-
-        salience += peak / Math.pow(h, 0.8);
-      }
-
+      const midi = 69 + 12 * Math.log2(frequency / 440);
       const pitch = ((midi % 12) + 12) % 12;
-      frameChroma[pitch] += salience;
-    }
 
-    // Normaliza cada fragmento para reducir
-    // la influencia de cambios de volumen.
-    let total = 0;
+      const lower = Math.floor(pitch);
+      const fraction = pitch - lower;
 
-    for (let i = 0; i < 12; i++) {
-      total += frameChroma[i];
-    }
+      const current = magnitudes[bin];
 
-    if (total > 0) {
-      for (let i = 0; i < 12; i++) {
-        chroma[i] += frameChroma[i] / total;
-      }
+      const left = magnitudes[Math.max(1, bin - 1)];
+      const right = magnitudes[Math.min(
+        magnitudes.length - 1,
+        bin + 1
+      )];
+
+      const localAverage = (left + right) / 2;
+
+      const contrast = Math.max(
+        0,
+        current - localAverage * 0.45
+      );
+
+      const weight =
+        Math.sqrt(contrast) /
+        Math.sqrt(Math.max(frequency, 100));
+
+      chroma[lower % 12] += weight * (1 - fraction);
+      chroma[(lower + 1) % 12] += weight * fraction;
     }
   }
 
-  // Perfiles musicales de referencia.
-  const major = [
-    6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
-    2.52, 5.19, 2.39, 3.66, 2.29, 2.88
-  ];
+  return normalizeChroma(chroma);
+}
 
-  const minor = [
-    6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
-    2.54, 4.75, 3.98, 2.69, 3.34, 3.17
-  ];
+function detectKey(samples: Float32Array, sampleRate: number) {
+  const fftSize = 8192;
+  const segmentCount = 5;
+  const segmentResults: number[][] = [];
+  const combined = new Array(12).fill(0);
 
-  const corr = (profile: number[], shift: number) => {
-    let x = 0;
-    let y = 0;
-    let xx = 0;
-    let yy = 0;
-    let xy = 0;
+  const duration = samples.length / sampleRate;
 
-    for (let i = 0; i < 12; i++) {
-      const a = chroma[i];
-      const b = profile[(i - shift + 12) % 12];
+  for (let segment = 0; segment < segmentCount; segment++) {
+    const center = (segment + 0.5) / segmentCount;
+    const width = 0.18;
 
-      x += a;
-      y += b;
-      xx += a * a;
-      yy += b * b;
-      xy += a * b;
-    }
+    const startTime = Math.max(
+      0,
+      center - width / 2
+    ) * duration;
 
-    return (xy - x * y / 12) /
-      Math.sqrt(
-        (xx - x * x / 12) *
-        (yy - y * y / 12) || 1
-      );
-  };
+    const endTime = Math.min(
+      1,
+      center + width / 2
+    ) * duration;
 
-  let top = {
-    value: -Infinity,
-    root: 0,
-    isMinor: false
-  };
+    const start = Math.floor(startTime * sampleRate);
+    const end = Math.floor(endTime * sampleRate);
 
-  let second = -Infinity;
+    if (end - start < fftSize) continue;
 
-  for (let root = 0; root < 12; root++) {
-    for (const isMinor of [false, true]) {
-      const value = corr(
-        isMinor ? minor : major,
-        root
-      );
+    const chroma = analyzeSegment(
+      samples,
+      sampleRate,
+      start,
+      end
+    );
 
-      if (value > top.value) {
-        second = top.value;
-        top = { value, root, isMinor };
-      } else if (value > second) {
-        second = value;
-      }
-    }
+    chroma.forEach((value, i) => {
+      combined[i] += value;
+    });
+
+    segmentResults.push(chroma);
   }
 
-  const key =
-    NOTES[top.root] +
-    (top.isMinor ? ' menor' : ' mayor');
+  if (segmentResults.length === 0) {
+    return {
+      key: "No detectada",
+      camelot: "--",
+      confidence: 0
+    };
+  }
 
-  const camelot = (
-    top.isMinor ? CAM_MINOR : CAM_MAJOR
-  )[top.root];
-
-  const rhythmConfidence = Math.max(
-    0,
-    Math.min(100, bestScore * 100)
+  const averageChroma = normalizeChroma(
+    combined.map(value => value / segmentResults.length)
   );
 
-  const keyConfidence = Math.max(
+  const overallScores = getKeyScores(averageChroma);
+  const best = overallScores[0];
+  const second = overallScores[1];
+
+  let votes = 0;
+
+  for (const segmentChroma of segmentResults) {
+    const segmentBest = getKeyScores(segmentChroma)[0];
+
+    if (
+      segmentBest.root === best.root &&
+      segmentBest.mode === best.mode
+    ) {
+      votes++;
+    }
+  }
+
+  const agreement = votes / segmentResults.length;
+
+  const margin = Math.max(
     0,
-    Math.min(100, (top.value - second) * 500)
+    best.score - second.score
+  );
+
+  const scoreStrength = Math.max(
+    0,
+    Math.min(1, (best.score + 0.1) / 0.7)
   );
 
   const confidence = Math.round(
-    rhythmConfidence * 0.5 +
-    keyConfidence * 0.5
+    Math.max(
+      0,
+      Math.min(
+        100,
+        agreement * 55 +
+        Math.min(1, margin * 3) * 25 +
+        scoreStrength * 20
+      )
+    )
   );
 
   return {
-    bpm: Number(bpm.toFixed(2)),
-    key,
-    camelot,
-    duration: buf.duration,
+    key: best.key,
+    camelot: best.camelot,
     confidence
   };
+}
+
+function detectBpm(samples: Float32Array, sampleRate: number) {
+  const hop = 512;
+  const windowSize = 1024;
+
+  const envelope: number[] = [];
+
+  for (
+    let start = 0;
+    start + windowSize < samples.length;
+    start += hop
+  ) {
+    let energy = 0;
+
+    for (let i = 0; i < windowSize; i++) {
+      const value = samples[start + i];
+      energy += value * value;
+    }
+
+    envelope.push(Math.sqrt(energy / windowSize));
+  }
+
+  if (envelope.length < 10) {
+    return { bpm: 0, confidence: 0 };
+  }
+
+  const mean =
+    envelope.reduce((sum, value) => sum + value, 0) /
+    envelope.length;
+
+  const centered = envelope.map(value => value - mean);
+
+  const envelopeRate = sampleRate / hop;
+
+  const minLag = Math.floor(envelopeRate * 60 / 180);
+  const maxLag = Math.ceil(envelopeRate * 60 / 70);
+
+  let bestLag = 0;
+  let bestCorrelation = -Infinity;
+  let secondCorrelation = -Infinity;
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let sum = 0;
+    let count = 0;
+
+    for (let i = 0; i < centered.length - lag; i++) {
+      sum += centered[i] * centered[i + lag];
+      count++;
+    }
+
+    const value = count > 0 ? sum / count : 0;
+
+    if (value > bestCorrelation) {
+      secondCorrelation = bestCorrelation;
+      bestCorrelation = value;
+      bestLag = lag;
+    } else if (value > secondCorrelation) {
+      secondCorrelation = value;
+    }
+  }
+
+  if (bestLag === 0) {
+    return { bpm: 0, confidence: 0 };
+  }
+
+  let bpm = 60 * envelopeRate / bestLag;
+
+  while (bpm < 70) bpm *= 2;
+  while (bpm > 180) bpm /= 2;
+
+  const difference =
+    bestCorrelation > 0
+      ? Math.max(
+          0,
+          (bestCorrelation - Math.max(0, secondCorrelation)) /
+          bestCorrelation
+        )
+      : 0;
+
+  return {
+    bpm: Math.round(bpm * 100) / 100,
+    confidence: Math.round(
+      Math.min(100, difference * 100)
+    )
+  };
+}
+
+export async function analyze(file: File): Promise<Analysis> {
+  const AudioContextClass =
+    window.AudioContext ||
+    (window as typeof window & {
+      webkitAudioContext?: typeof AudioContext;
+    }).webkitAudioContext;
+
+  if (!AudioContextClass) {
+    throw new Error("Este navegador no soporta análisis de audio.");
+  }
+
+  const audioContext = new AudioContextClass();
+
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+
+    const audioBuffer = await audioContext.decodeAudioData(
+      arrayBuffer
+    );
+
+    const sampleRate = audioBuffer.sampleRate;
+    const length = audioBuffer.length;
+    const channelCount = audioBuffer.numberOfChannels;
+
+    const mono = new Float32Array(length);
+
+    for (let channel = 0; channel < channelCount; channel++) {
+      const data = audioBuffer.getChannelData(channel);
+
+      for (let i = 0; i < length; i++) {
+        mono[i] += data[i] / channelCount;
+      }
+    }
+
+    const bpmResult = detectBpm(mono, sampleRate);
+    const keyResult = detectKey(mono, sampleRate);
+
+    return {
+      bpm: bpmResult.bpm,
+      key: keyResult.key,
+      camelot: keyResult.camelot,
+      duration: audioBuffer.duration,
+      confidence: keyResult.confidence
+    };
+  } finally {
+    await audioContext.close();
+  }
 }
