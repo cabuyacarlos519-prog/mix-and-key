@@ -33,7 +33,6 @@ const MINOR_PROFILE = [
 
 function fft(re: Float32Array, im: Float32Array) {
   const n = re.length;
-
   let j = 0;
 
   for (let i = 1; i < n; i++) {
@@ -172,7 +171,7 @@ function analyzeSegment(
   const chroma = new Array(12).fill(0);
 
   const segmentLength = Math.max(1, end - start);
-  const frameCount: number = 10;
+  const frameCount = 10;
 
   for (let frame = 0; frame < frameCount; frame++) {
     const position =
@@ -222,7 +221,6 @@ function analyzeSegment(
       const fraction = pitch - lower;
 
       const current = magnitudes[bin];
-
       const left = magnitudes[Math.max(1, bin - 1)];
       const right = magnitudes[Math.min(
         magnitudes.length - 1,
@@ -349,89 +347,226 @@ function detectKey(samples: Float32Array, sampleRate: number) {
   };
 }
 
+/**
+ * Detecta el BPM mediante flujo espectral y autocorrelación.
+ * Examina un rango amplio de tempos y compara posibles
+ * interpretaciones de medio tiempo y doble tiempo.
+ */
 function detectBpm(samples: Float32Array, sampleRate: number) {
-  const hop = 512;
-  const windowSize = 1024;
+  const fftSize = 2048;
+  const hop = 1024;
+  const frameRate = sampleRate / hop;
 
-  const envelope: number[] = [];
+  if (samples.length < fftSize * 10) {
+    return { bpm: 0, confidence: 0 };
+  }
+
+  const previous = new Float32Array(fftSize / 2);
+  const re = new Float32Array(fftSize);
+  const im = new Float32Array(fftSize);
+
+  const onset: number[] = [];
+
+  const minBin = Math.max(
+    1,
+    Math.floor(70 * fftSize / sampleRate)
+  );
+
+  const maxBin = Math.min(
+    fftSize / 2 - 1,
+    Math.ceil(7000 * fftSize / sampleRate)
+  );
 
   for (
     let start = 0;
-    start + windowSize < samples.length;
+    start + fftSize <= samples.length;
     start += hop
   ) {
-    let energy = 0;
+    re.fill(0);
+    im.fill(0);
 
-    for (let i = 0; i < windowSize; i++) {
-      const value = samples[start + i];
-      energy += value * value;
+    for (let i = 0; i < fftSize; i++) {
+      const window =
+        0.5 -
+        0.5 * Math.cos(
+          (2 * Math.PI * i) / (fftSize - 1)
+        );
+
+      re[i] = samples[start + i] * window;
     }
 
-    envelope.push(Math.sqrt(energy / windowSize));
+    fft(re, im);
+
+    let flux = 0;
+
+    for (let bin = minBin; bin <= maxBin; bin++) {
+      const magnitude = Math.sqrt(
+        re[bin] * re[bin] + im[bin] * im[bin]
+      );
+
+      const compressed = Math.log1p(magnitude);
+
+      const difference = compressed - previous[bin];
+
+      if (difference > 0) {
+        flux += difference;
+      }
+
+      previous[bin] = compressed;
+    }
+
+    onset.push(flux);
   }
 
-  if (envelope.length < 10) {
+  if (onset.length < 20) {
     return { bpm: 0, confidence: 0 };
   }
 
+  // Reduce el ruido y centra la señal de ataques.
   const mean =
-    envelope.reduce((sum, value) => sum + value, 0) /
-    envelope.length;
+    onset.reduce((sum, value) => sum + value, 0) /
+    onset.length;
 
-  const centered = envelope.map(value => value - mean);
+  const centered = onset.map(value => value - mean);
 
-  const envelopeRate = sampleRate / hop;
+  const energy =
+    centered.reduce((sum, value) => sum + value * value, 0);
 
-  const minLag = Math.floor(envelopeRate * 60 / 180);
-  const maxLag = Math.ceil(envelopeRate * 60 / 70);
+  if (energy < 0.000001) {
+    return { bpm: 0, confidence: 0 };
+  }
 
-  let bestLag = 0;
-  let bestCorrelation = -Infinity;
-  let secondCorrelation = -Infinity;
+  // Suavizado ligero de la envolvente.
+  const smoothed = centered.map((_, i) => {
+    const a = centered[Math.max(0, i - 1)];
+    const b = centered[i];
+    const c = centered[Math.min(centered.length - 1, i + 1)];
 
+    return (a + 2 * b + c) / 4;
+  });
+
+  const minBpm = 55;
+  const maxBpm = 200;
+
+  const minLag = Math.max(
+    2,
+    Math.floor(frameRate * 60 / maxBpm)
+  );
+
+  const maxLag = Math.min(
+    Math.ceil(frameRate * 60 / minBpm),
+    Math.floor(smoothed.length / 2)
+  );
+
+  const scores: number[] = [];
+
+  // Autocorrelación normalizada para cada posible periodo.
   for (let lag = minLag; lag <= maxLag; lag++) {
     let sum = 0;
-    let count = 0;
+    let energyA = 0;
+    let energyB = 0;
+    const count = smoothed.length - lag;
 
-    for (let i = 0; i < centered.length - lag; i++) {
-      sum += centered[i] * centered[i + lag];
-      count++;
+    for (let i = 0; i < count; i++) {
+      const a = smoothed[i];
+      const b = smoothed[i + lag];
+
+      sum += a * b;
+      energyA += a * a;
+      energyB += b * b;
     }
 
-    const value = count > 0 ? sum / count : 0;
+    const denominator = Math.sqrt(energyA * energyB);
 
-    if (value > bestCorrelation) {
-      secondCorrelation = bestCorrelation;
-      bestCorrelation = value;
-      bestLag = lag;
-    } else if (value > secondCorrelation) {
-      secondCorrelation = value;
-    }
+    scores[lag] = denominator > 0
+      ? sum / denominator
+      : 0;
   }
 
-  if (bestLag === 0) {
+  const candidates: {
+    bpm: number;
+    score: number;
+  }[] = [];
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const score = scores[lag] || 0;
+
+    if (score <= 0) continue;
+
+    const previousScore = scores[lag - 1] || 0;
+    const nextScore = scores[lag + 1] || 0;
+
+    // Refinamiento submuestra del periodo.
+    const denominator =
+      previousScore - 2 * score + nextScore;
+
+    let adjustment = 0;
+
+    if (Math.abs(denominator) > 0.000001) {
+      adjustment = 0.5 *
+        (previousScore - nextScore) /
+        denominator;
+
+      adjustment = Math.max(-0.5, Math.min(0.5, adjustment));
+    }
+
+    const refinedLag = lag + adjustment;
+    const bpm = 60 * frameRate / refinedLag;
+
+    if (bpm < minBpm || bpm > maxBpm) continue;
+
+    // Se comprueban también los periodos relacionados
+    // para no ignorar posibles mitades y dobles tiempos.
+    const halfScore = scores[Math.round(lag / 2)] || 0;
+    const doubleScore = scores[lag * 2] || 0;
+
+    const combinedScore =
+      score * 0.70 +
+      Math.max(0, halfScore) * 0.15 +
+      Math.max(0, doubleScore) * 0.15;
+
+    candidates.push({
+      bpm,
+      score: combinedScore
+    });
+  }
+
+  if (candidates.length === 0) {
     return { bpm: 0, confidence: 0 };
   }
 
-  let bpm = 60 * envelopeRate / bestLag;
+  candidates.sort((a, b) => b.score - a.score);
 
-  while (bpm < 70) bpm *= 2;
-  while (bpm > 180) bpm /= 2;
+  const best = candidates[0];
 
-  const difference =
-    bestCorrelation > 0
-      ? Math.max(
-          0,
-          (bestCorrelation - Math.max(0, secondCorrelation)) /
-          bestCorrelation
-        )
-      : 0;
+  // Entre candidatos muy cercanos, evita favorecer
+  // pequeñas diferencias causadas por el redondeo.
+  const nearby = candidates.filter(candidate =>
+    Math.abs(candidate.bpm - best.bpm) < 1.5
+  );
+
+  const selectedScore = nearby.length > 0
+    ? Math.max(...nearby.map(candidate => candidate.score))
+    : best.score;
+
+  const second = candidates.find(candidate =>
+    Math.abs(candidate.bpm - best.bpm) > 3
+  );
+
+  const separation = second
+    ? Math.max(0, selectedScore - second.score)
+    : selectedScore;
+
+  const confidence = Math.round(
+    Math.max(
+      0,
+      Math.min(100, selectedScore * 75 + separation * 25)
+    )
+  );
 
   return {
-    bpm: Math.round(bpm * 100) / 100,
-    confidence: Math.round(
-      Math.min(100, difference * 100)
-    )
+    bpm: Math.round(best.bpm * 100) / 100,
+    confidence
   };
 }
 
