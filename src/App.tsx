@@ -46,6 +46,121 @@ function makeTrackName(t:Track){
   return `${bpm} - ${t.camelot} - ${base}.${ext}`;
 }
 
+// COMPONENTE DE ONDA DE AUDIO
+
+function Waveform({
+  bytes,
+  progress
+}:{
+  bytes:ArrayBuffer;
+  progress:number;
+}){
+
+  const canvasRef=useRef<HTMLCanvasElement>(null);
+  const [peaks,setPeaks]=useState<number[]>([]);
+
+  useEffect(()=>{
+    let cancelled=false;
+    let context:AudioContext|null=null;
+
+    async function decode(){
+      try{
+        context=new AudioContext();
+
+        const buffer=await context.decodeAudioData(bytes.slice(0));
+
+        if(cancelled)return;
+
+        const channel=buffer.getChannelData(0);
+        const bars=180;
+        const samplesPerBar=Math.max(1,Math.floor(channel.length/bars));
+        const values:number[]=[];
+
+        for(let i=0;i<bars;i++){
+          let peak=0;
+
+          const start=i*samplesPerBar;
+          const end=Math.min(start+samplesPerBar,channel.length);
+
+          for(let j=start;j<end;j++){
+            peak=Math.max(peak,Math.abs(channel[j]));
+          }
+
+          values.push(peak);
+        }
+
+        if(!cancelled)setPeaks(values);
+
+      }catch(error){
+        console.error('No se pudo generar la onda:',error);
+      }finally{
+        if(context){
+          await context.close().catch(()=>{});
+        }
+      }
+    }
+
+    decode();
+
+    return()=>{
+      cancelled=true;
+    };
+  },[bytes]);
+
+  useEffect(()=>{
+    const canvas=canvasRef.current;
+    if(!canvas||peaks.length===0)return;
+
+    const ctx=canvas.getContext('2d');
+    if(!ctx)return;
+
+    const width=canvas.width;
+    const height=canvas.height;
+    const center=height/2;
+    const gap=2;
+    const barWidth=(width/peaks.length)-gap;
+    const played=Math.max(0,Math.min(1,progress));
+
+    ctx.clearRect(0,0,width,height);
+
+    peaks.forEach((peak,i)=>{
+      const normalized=Math.max(0.06,peak);
+      const barHeight=Math.max(4,normalized*(height*0.85));
+      const x=i*(barWidth+gap);
+      const y=center-barHeight/2;
+
+      ctx.fillStyle=(i/peaks.length)<=played
+        ?'#22c55e'
+        :'#64748b';
+
+      ctx.fillRect(x,y,barWidth,barHeight);
+    });
+
+  },[peaks,progress]);
+
+  return(
+    <div style={{
+      width:'100%',
+      background:'#111827',
+      borderRadius:'10px',
+      padding:'8px',
+      boxSizing:'border-box',
+      marginBottom:'12px'
+    }}>
+      <canvas
+        ref={canvasRef}
+        width={1000}
+        height={100}
+        style={{
+          width:'100%',
+          height:'75px',
+          display:'block'
+        }}
+      />
+    </div>
+  );
+}
+
 export default function App(){
 
   const [tab,setTab]=useState<'scan'|'lib'>('scan');
@@ -272,7 +387,7 @@ export default function App(){
       const usedNames=new Set<string>();
 
       for(const t of batchResults){
-        let filename=makeTrackName(t);
+        const filename=makeTrackName(t);
         let finalName=filename;
         let counter=2;
 
@@ -578,6 +693,11 @@ export default function App(){
                   onEnded={()=>setPlaying(false)}
                 />
 
+                <Waveform
+                  bytes={track.bytes}
+                  progress={track.duration>0?time/track.duration:0}
+                />
+
                 <button onClick={togglePlay}>
                   {playing?<Pause/>:<Play/>}
                 </button>
@@ -683,43 +803,4 @@ export default function App(){
                 <span>
                   {t.bpm.toFixed(2)} BPM · {t.key} · <strong>{t.camelot}</strong>
                 </span>
-              </button>
-
-              <button
-                className="iconbtn"
-                onClick={()=>selectSaved(t)}
-              >
-                <Download size={17}/>
-              </button>
-
-              <button
-                className="iconbtn danger"
-                onClick={async()=>{
-                  await removeTrack(t.id);
-                  setTracks(await allTracks());
-
-                  if(track?.id===t.id){
-                    setTrack(null);
-                    setSaved(false);
-                  }
-                }}
-              >
-                <Trash2 size={17}/>
-              </button>
-
-            </div>
-          ))}
-
-        </section>
-      )}
-
-      {error&&<div className="error">{error}</div>}
-
-      <footer>
-        <AudioLines size={16}/>
-        El análisis y la biblioteca se procesan localmente en tu dispositivo.
-      </footer>
-
-    </main>
-  );
-}
+              <
