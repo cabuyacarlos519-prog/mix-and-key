@@ -770,4 +770,33 @@ export default function App(){
 
           {tracks.length===0?(
             <p className="muted">
-              Todavía no tienes canciones guardadas. Analiza un
+              Todavía no tienes canciones guardadas. Analiza una canción para comenzar.
+            </p>
+          ):(
+            tracks.map(t=>(
+              <div className="trackrow" key={t.id}>
+                <button
+                  className="trackinfo"
+                  onClick={()=>selectSaved(t)}
+                >
+                  <b>{t.name}</b>
+                  <span>
+                    {t.bpm.toFixed(2)} BPM · {t.key} · <strong>{t.camelot}</strong>
+                  </span>
+                </button>
+
+                <button
+                  className="deleteButton"
+                  title="Eliminar canción"
+                  onClick={()=>deleteSaved(t.id)}
+                >
+                  <Trash2 size={18}/>
+                </button>
+              </div>
+            ))
+          )}
+        </section>
+      )}
+    </main>
+  );
+}
